@@ -17,6 +17,10 @@ echo "------------------------------------"
 [ -r /proc/device-tree/model ] && model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)
 row "Model:" "${model:-unknown}"
 rev=$(grep -m1 '^Revision' /proc/cpuinfo 2>/dev/null | awk '{print $3}')
+# Debian arm64 kernels have no "Revision" in /proc/cpuinfo: read it from the device tree
+if [ -z "$rev" ] && [ -r /proc/device-tree/system/linux,revision ]; then
+	rev=$(od -An -tx1 /proc/device-tree/system/linux,revision | tr -d ' \n' | sed 's/^0*//')
+fi
 [ -n "$rev" ] && row "Revision:" "$rev"
 
 # --- OS ---
@@ -58,18 +62,28 @@ cfg=/boot/firmware/config.txt
 [ -f "$cfg" ] || cfg=/boot/config.txt
 
 # $1=label  $2=dev glob  $3=config.txt param  $4=kernel module
+# Sets st, dev, param, mod for one bus.
 bus_status() {
 	devs=$(ls $2 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
-	if [ -n "$devs" ]; then st="ENABLED "; else st="disabled"; fi
+	if [ -n "$devs" ]; then st="ENABLED"; else st="disabled"; fi
+	dev="[dev: ${devs:-none}]"
 	param="-"
 	[ -f "$cfg" ] && grep -Eq "^\s*dtparam=$3(=on)?\s*$" "$cfg" && param="config.txt=on"
 	[ -f "$cfg" ] && grep -Eq "^\s*dtparam=$3=off\s*$" "$cfg" && param="config.txt=off"
+	param="[$param]"
 	mod="-"
 	lsmod 2>/dev/null | grep -q "^$4" && mod="module=$4"
-	# Pad each [] field to a fixed width so both rows line up.
-	printf '%-15s%-9s%-42s%-18s%s\n' "$1" "$st" "[dev: ${devs:-none}]" "[$param]" "[$mod]"
+	mod="[$mod]"
 }
 
 bus_status "I2C:" "/dev/i2c-*"   "i2c_arm" "i2c_bcm2835"
+i2c_st=$st; i2c_dev=$dev; i2c_param=$param; i2c_mod=$mod
 bus_status "SPI:" "/dev/spidev*" "spi"     "spi_bcm2835"
+spi_st=$st; spi_dev=$dev; spi_param=$param; spi_mod=$mod
+
+# Column widths from the longer of both rows, so they line up without wide gaps.
+w_dev=${#i2c_dev};     [ ${#spi_dev} -gt $w_dev ] && w_dev=${#spi_dev}
+w_param=${#i2c_param}; [ ${#spi_param} -gt $w_param ] && w_param=${#spi_param}
+printf '%-15s%-9s%-*s %-*s %s\n' "I2C:" "$i2c_st" "$w_dev" "$i2c_dev" "$w_param" "$i2c_param" "$i2c_mod"
+printf '%-15s%-9s%-*s %-*s %s\n' "SPI:" "$spi_st" "$w_dev" "$spi_dev" "$w_param" "$spi_param" "$spi_mod"
 echo ""
